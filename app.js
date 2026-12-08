@@ -1552,7 +1552,7 @@ function applyMcuConfigItem(value, bytes) {
       : ['rv-level', 'rv-pre-delay', 'rv-decay', 'rv-mix', 'rv-room', 'rv-damping'];
     const id = effectIds[bytes[3]];
     let effectValue = view.getUint16(4, true);
-    if (id) setControlValueFromMcu(id, effectValue);
+    if (id) setControlValueFromMcu(id, fxCurveIn(id, effectValue, Number(document.getElementById(id)?.value)));
     return true;
   }
 
@@ -1860,6 +1860,34 @@ function buildEqPacket(side, bandId) {
   return packet;
 }
 
+/* 20261209: các thanh % của Reverb/Echo mạnh hơn ở đoạn đầu: 70 % trên màn hình gửi xuống mạch 90 %,
+ * 100 % vẫn là 100 %. Thanh tính bằng ms (Pre Delay, Delay) giữ nguyên. Repeat: mạch giới hạn ở 90
+ * nên thang của Repeat tối đa 90 (70 % -> 81). File cấu hình luôn lưu giá trị thật của mạch. */
+const FX_CURVE_MAX = { 'rv-level': 100, 'rv-decay': 100, 'rv-mix': 100, 'rv-room': 100, 'rv-damping': 100,
+  'echo-level': 100, 'echo-mix': 100, 'echo-repeat': 90 };
+
+function fxCurveOut(id, ui) {
+  const m = FX_CURVE_MAX[id];
+  if (!m) return ui;
+  const u = Math.max(0, Math.min(100, Number(ui)));
+  return Math.round(u <= 70 ? (u * 0.9 * m) / 70 : 0.9 * m + ((u - 70) * 0.1 * m) / 30);
+}
+
+function fxCurveIn(id, dev, cur) {
+  const m = FX_CURVE_MAX[id];
+  if (!m) return dev;
+  // Mạch báo lại đúng giá trị của vị trí đang đứng: giữ nguyên vị trí (đoạn trên 70 % mỗi bước mạch = 3 bước thanh).
+  if (Number.isFinite(cur) && fxCurveOut(id, cur) === dev) return cur;
+  const d = Math.max(0, Math.min(m, Number(dev)));
+  return Math.round(d <= 0.9 * m ? (d * 70) / (0.9 * m) : 70 + ((d - 0.9 * m) * 30) / (0.1 * m));
+}
+
+// Số lần lặp nghe rõ: mỗi lần lặp nhỏ đi theo độ lặp (= Repeat của mạch / 100, tối đa 0,9); đếm tới khi nhỏ hơn lần đầu 30 dB.
+function echoRepeatCount(dev) {
+  const f = Math.min(Number(dev), 90) / 100;
+  return f <= 0 ? 1 : 1 + Math.floor(Math.log(0.0316) / Math.log(f));
+}
+
 function buildEffectPacket(tag) {
   const specs = {
     'echo-level':     { command: 0x03, param: 0, scale: 1, min: 0, max: 100 },
@@ -1879,7 +1907,7 @@ function buildEffectPacket(tag) {
   const input = Number(match[2]);
   if (!spec || !Number.isFinite(input)) return null;
 
-  let value = Math.max(spec.min, Math.min(spec.max, Math.round(input * spec.scale)));
+  let value = Math.max(spec.min, Math.min(spec.max, Math.round(fxCurveOut(match[1], input) * spec.scale)));
   // Firmware minimum decay is 0.1 s (protocol value 1); UI still exposes
   // the intuitive relative range 0–100% and maps 0% to that safe minimum.
   if (match[1] === 'rv-decay' && value < 1) value = 1;
@@ -2411,6 +2439,7 @@ function inferRangeUnit(rangeEl) {
 }
 
 function formatRangeValue(rangeEl) {
+  if (rangeEl.id === 'echo-repeat') return `${echoRepeatCount(fxCurveOut('echo-repeat', rangeEl.value))} lần`;
   const raw = Number(rangeEl.value);
   const step = Number(rangeEl.step || '1');
   const unit = rangeEl.dataset.unit || inferRangeUnit(rangeEl);
@@ -2491,6 +2520,7 @@ function refreshControlHints(root = document) {
     const unit = controlHintUnit(control);
     hint.textContent = control.id === 'rv-decay'
       ? 'Phạm vi: 0 – 100% (0% ≈ mức tối thiểu 0,1 s)'
+      : control.id === 'echo-repeat' ? `Phạm vi: 1 – ${echoRepeatCount(90)} lần lặp nghe rõ`
       : `Phạm vi: ${formatHintNumber(min)} – ${formatHintNumber(max)}${unit}`;
     hint.title = 'Giá trị tối thiểu và tối đa được firmware hỗ trợ';
   });
@@ -4499,7 +4529,7 @@ function exportSoundConfig() {
     mic: { mic1: cfgBands('mic1'), mic2: cfgBands('mic2') },
     dyn: { on: isToggleOn(dynEqToggle) ? 1 : 0, ...cfgReadControls(CFG_DYN_IDS) },
     drc: { on: isToggleOn(drcToggle) ? 1 : 0, ...cfgReadControls(CFG_DRC_IDS) },
-    fx: cfgReadControls(CFG_FX_IDS),
+    fx: Object.fromEntries(Object.entries(cfgReadControls(CFG_FX_IDS)).map(([id, v]) => [id, fxCurveOut(id, v)])),
   };
 }
 
@@ -4610,7 +4640,7 @@ async function applySoundConfig(cfg) {
   }
   if (cfg.fx) {
     Object.entries(cfg.fx).forEach(([id, v]) => {
-      setControlValueFromMcu(id, v);
+      setControlValueFromMcu(id, fxCurveIn(id, v));
       tags.push(`${id}:${document.getElementById(id).value}`);
     });
   }
