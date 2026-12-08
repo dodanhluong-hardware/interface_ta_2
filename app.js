@@ -5744,12 +5744,14 @@ syncMusicMasterControl();
 const DSP_CAP_MIC_GATE = 1 << 10;
 const DSP_CAP_PLATE_REVERB = 1 << 11;
 const DSP_CAP_MIC_NS = 1 << 12;
-Object.assign(EXT_ID, { gateOn: 0x60, gateOpen: 0x61, gateFloor: 0x62, gateHold: 0x63, gateRel: 0x64, rvHighcut: 0x70, rvMod: 0x71, nsLevel: 0x78, nsDry: 0x79 });
-const VX_KEYS = ['gateOn', 'gateOpen', 'gateFloor', 'gateHold', 'gateRel', 'rvHighcut', 'rvMod', 'nsLevel', 'nsDry', 'vxFmt'];
+Object.assign(EXT_ID, { gateOn: 0x60, gateOpen: 0x61, gateFloor: 0x62, gateHold: 0x63, gateRel: 0x64, rvHighcut: 0x70, rvMod: 0x71, nsLevel: 0x78, nsDry: 0x79, idleOn: 0x7a, idleThr: 0x7b, idleHold: 0x7c, idleDac: 0x7d });
+const VX_KEYS = ['gateOn', 'gateOpen', 'gateFloor', 'gateHold', 'gateRel', 'rvHighcut', 'rvMod', 'nsLevel', 'nsDry', 'vxFmt', 'idleOn', 'idleThr', 'idleHold', 'idleDac'];
 const GATE_DEFAULT = { gateOn: 1, gateOpen: -50, gateFloor: -18, gateHold: 1000, gateRel: 600 };
-const VX_CODES = { 0x6451096e: 'gate', 0x7d3502a2: 'ns' }; // extCodeHash('open-gate'), extCodeHash('open-ns')
-const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked' };
-const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)' };
+const VX_CODES = { 0x6451096e: 'gate', 0x7d3502a2: 'ns', 0x48e6ae0b: 'idle' }; // extCodeHash('open-gate' / 'open-ns' / 'open-quiet')
+const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked', idle: 'spIdleUnlocked' };
+const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)', idle: 'Im lặng khi không dùng' };
+const VX_TAB = (id) => (id === 'idle' ? 'Hệ thống' : 'Mic');
+const IDLE_DEFAULT = { idleThr: -70, idleHold: 2000, idleDac: 1 };
 const vxUnlocked = new Set();
 Object.entries(VX_STORE).forEach(([id, key]) => {
   try { if (localStorage.getItem(key) === '1') vxUnlocked.add(id); } catch (_) { /* bỏ qua */ }
@@ -5767,7 +5769,9 @@ function parseVxPage(bytes) {
     gateOpen: v.getInt8(5), gateFloor: v.getInt8(6), gateHold: v.getUint16(7, true), gateRel: v.getUint16(9, true),
     rvHighcut: v.getUint16(11, true), nsLevel: bytes[13],
     // byte 15 = định dạng trang 2: 1 = firmware -135 có Giữ tiếng gốc (byte 14); -134 gửi 0
-    nsDry: bytes[14], vxFmt: bytes[15] };
+    nsDry: bytes[14], vxFmt: bytes[15],
+    // định dạng 2 (firmware -138): cổng im lặng đầu ra ở byte 16..19
+    idleOn: bytes[16] & 1, idleDac: (bytes[16] >> 1) & 1, idleThr: v.getInt8(17), idleHold: v.getUint16(18, true) };
 }
 
 function vxCard(id, title, bodyHtml) {
@@ -5824,8 +5828,24 @@ function buildVxCards() {
   vxUi.plate = { card: plate, body: plate.querySelector('.vx-body'), sliders: {}, checks: {} };
   vxSliders(vxUi.plate, plate.querySelector('.ext-sliders'), [
     { key: 'rvHighcut', label: 'Giới hạn cao', min: 2000, max: 16000, step: 500, fmt: (x) => `${(x / 1000).toFixed(1)} kHz` }]);
-  [gate, plate].forEach((host) => host.querySelectorAll('[data-vx-key]').forEach((box) => {
-    const ui = host === gate ? vxUi.gate : vxUi.plate;
+  // -138: im lặng hẳn khi không có nhạc và không hát (tab Hệ thống, mã open-quiet)
+  const idle = vxCard('idle', 'Im lặng khi không dùng',
+    '<label class="ext-check"><input type="checkbox" data-vx-key="idleOn" /> Bật: không có nhạc, không hát thì loa im hẳn</label><div class="ext-sliders"></div>'
+    + '<label class="ext-check"><input type="checkbox" data-vx-key="idleDac" /> Tắt luôn DAC khi im (bớt xì hơn)</label>'
+    + '<div class="tone-cal-actions"><button type="button" class="vx-default">Về mặc định</button></div>'
+    + '<p class="system-note">Khi tiếng ra loa nhỏ hơn <strong>Ngưỡng</strong> liên tục trong <strong>Thời gian chờ</strong>, mạch hạ tiếng về 0, bỏ tiếng xì của mạch và mic; có nhạc hoặc tiếng mic là mở lại ngay. '
+    + 'Ngưỡng cao quá có thể cắt sớm đoạn nhạc rất nhỏ ở cuối bài. Nếu nghe tiếng "tách" lúc mở lại thì bỏ chọn Tắt luôn DAC. Tiếng xì của ampli không giảm được. Bấm <strong>Lưu</strong> để giữ.</p>');
+  (document.getElementById('meter-card') || ns).after(idle);
+  vxUi.idle = { card: idle, body: idle.querySelector('.vx-body'), sliders: {}, checks: {} };
+  vxSliders(vxUi.idle, idle.querySelector('.ext-sliders'), [
+    { key: 'idleThr', label: 'Ngưỡng', min: -90, max: -50, step: 1, fmt: (x) => minus(`${x} dB`) },
+    { key: 'idleHold', label: 'Thời gian chờ', min: 500, max: 10000, step: 500, fmt: (x) => `${(x / 1000).toFixed(1)} s` }]);
+  idle.querySelector('.vx-default').addEventListener('click', () => {
+    Object.entries(IDLE_DEFAULT).forEach(([k, v]) => sendExt(k, v, 0));
+    renderVxUi();
+  });
+  [gate, plate, idle].forEach((host) => host.querySelectorAll('[data-vx-key]').forEach((box) => {
+    const ui = host === gate ? vxUi.gate : host === idle ? vxUi.idle : vxUi.plate;
     ui.checks[box.dataset.vxKey] = box;
     box.addEventListener('change', (e) => sendExt(box.dataset.vxKey, e.target.checked ? 1 : 0, 0));
   }));
@@ -5843,7 +5863,7 @@ function vxTryCode(text) {
   const id = VX_CODES[extCodeHash(text)];
   if (!id) return false;
   if (extCodeInput) extCodeInput.value = '';
-  if (extMsg) { extMsg.hidden = false; extMsg.textContent = `Đã mở: ${VX_NAMES[id]} (ở tab Mic).`; }
+  if (extMsg) { extMsg.hidden = false; extMsg.textContent = `Đã mở: ${VX_NAMES[id]} (ở tab ${VX_TAB(id)}).`; }
   vxSetUnlocked(id, true);
   return true;
 }
@@ -5856,26 +5876,28 @@ function renderVxUi() {
     : !vxCap(cap) ? 'Firmware trên máy này chưa hỗ trợ (cần bản FX2-134 trở lên).'
       : 'Đang đọc thông số từ mạch...');
   const entry = document.getElementById('ext-entry');
-  [['gate', DSP_CAP_MIC_GATE], ['ns', DSP_CAP_MIC_NS], ['plate', DSP_CAP_PLATE_REVERB]].forEach(([id, cap]) => {
+  [['gate', DSP_CAP_MIC_GATE], ['ns', DSP_CAP_MIC_NS], ['plate', DSP_CAP_PLATE_REVERB], ['idle', DSP_CAP_MIC_GATE]].forEach(([id, cap]) => {
     const ui = vxUi[id];
     ui.card.hidden = id === 'plate' ? !(connected && vxCap(cap)) : !vxUnlocked.has(id);
+    // cổng im lặng chỉ có từ firmware -138 (trang 2 định dạng 2)
+    const idOk = ok && (id !== 'idle' || extState.vxFmt >= 2);
     const note = ui.card.querySelector('.vx-note');
-    note.hidden = ok;
-    note.textContent = noteFor(cap);
-    extDim(ui.body, !ok);
+    note.hidden = idOk;
+    note.textContent = ok ? 'Firmware trên máy này chưa hỗ trợ (cần bản -138 trở lên).' : noteFor(cap);
+    extDim(ui.body, !idOk);
     if (id !== 'plate' && entry) {
       let row = document.getElementById(`vx-lock-${id}`);
       if (!row) {
         row = document.createElement('div');
         row.id = `vx-lock-${id}`;
         row.className = 'vx-lock-row';
-        row.innerHTML = `<p class="system-note">Đã mở <strong>${VX_NAMES[id]}</strong> trong tab Mic.</p><button type="button">Khóa</button>`;
+        row.innerHTML = `<p class="system-note">Đã mở <strong>${VX_NAMES[id]}</strong> trong tab ${VX_TAB(id)}.</p><button type="button">Khóa</button>`;
         entry.parentNode.insertBefore(row, document.getElementById('ext-unlocked'));
         row.querySelector('button').addEventListener('click', () => vxSetUnlocked(id, false));
       }
       row.hidden = !vxUnlocked.has(id);
     }
-    if (!ok) return;
+    if (!idOk) return;
     Object.entries(ui.checks).forEach(([k, box]) => { box.checked = !!extState[k]; });
     Object.entries(ui.sliders).forEach(([k, sl]) => { if (extState[k] != null) sl.set(extState[k]); });
   });

@@ -4385,6 +4385,6 @@ textarea[hidden] + .copy-row, textarea:not([readonly]) + .copy-row { display: no
 .btn-copy { min-width: 110px; }
 
 /* 20261208 FX2: cổng tiếng mic, giảm nhiễu thử nghiệm, Plate reverb */
-#gate-card[hidden], #ns-card[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
+#gate-card[hidden], #ns-card[hidden], #idle-card[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
 #mic .vx-card > h3 { box-shadow: inset 4px 0 0 var(--ch); padding-left: 10px; }
 #rv-plate-row { margin-top: 8px; }
