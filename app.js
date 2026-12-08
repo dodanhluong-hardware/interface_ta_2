@@ -5744,8 +5744,8 @@ syncMusicMasterControl();
 const DSP_CAP_MIC_GATE = 1 << 10;
 const DSP_CAP_PLATE_REVERB = 1 << 11;
 const DSP_CAP_MIC_NS = 1 << 12;
-Object.assign(EXT_ID, { gateOn: 0x60, gateOpen: 0x61, gateFloor: 0x62, gateHold: 0x63, gateRel: 0x64, rvHighcut: 0x70, rvMod: 0x71, nsLevel: 0x78 });
-const VX_KEYS = ['gateOn', 'gateOpen', 'gateFloor', 'gateHold', 'gateRel', 'rvHighcut', 'rvMod', 'nsLevel'];
+Object.assign(EXT_ID, { gateOn: 0x60, gateOpen: 0x61, gateFloor: 0x62, gateHold: 0x63, gateRel: 0x64, rvHighcut: 0x70, rvMod: 0x71, nsLevel: 0x78, nsDry: 0x79 });
+const VX_KEYS = ['gateOn', 'gateOpen', 'gateFloor', 'gateHold', 'gateRel', 'rvHighcut', 'rvMod', 'nsLevel', 'nsDry', 'vxFmt'];
 const GATE_DEFAULT = { gateOn: 1, gateOpen: -50, gateFloor: -18, gateHold: 1000, gateRel: 600 };
 const VX_CODES = { 0x6451096e: 'gate', 0x7d3502a2: 'ns' }; // extCodeHash('open-gate'), extCodeHash('open-ns')
 const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked' };
@@ -5765,7 +5765,9 @@ function parseVxPage(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return { vxOk: true, gateOn: bytes[4] & 1, rvMod: (bytes[4] >> 1) & 1,
     gateOpen: v.getInt8(5), gateFloor: v.getInt8(6), gateHold: v.getUint16(7, true), gateRel: v.getUint16(9, true),
-    rvHighcut: v.getUint16(11, true), nsLevel: bytes[13] };
+    rvHighcut: v.getUint16(11, true), nsLevel: bytes[13],
+    // byte 15 = định dạng trang 2: 1 = firmware -135 có Giữ tiếng gốc (byte 14); -134 gửi 0
+    nsDry: bytes[14], vxFmt: bytes[15] };
 }
 
 function vxCard(id, title, bodyHtml) {
@@ -5793,7 +5795,8 @@ function buildVxCards() {
     + '<strong>Giữ</strong>: cổng còn mở bao lâu sau câu hát; <strong>Nhả</strong>: thời gian hạ dần. Mặc định −50 dB, −18 dB, 1000 ms, 600 ms. Bấm <strong>Lưu</strong> để giữ.</p>');
   const ns = vxCard('ns', 'Giảm nhiễu mic (thử nghiệm)', '<div class="ext-sliders"></div>'
     + '<p class="system-note">Lọc tiếng xì, tiếng quạt đều đều lẫn trong mic. Mức cao lọc mạnh hơn nhưng giọng có thể bị nhòe, méo: đây là bản thử, nghe kỹ trước khi dùng. '
-    + 'Khi bật, tiếng mic trễ thêm khoảng 3 ms và CPU tăng (xem CPU ở ô Mức ra 3 kênh). Bấm <strong>Lưu</strong> để giữ.</p>');
+    + '<strong>Giữ tiếng gốc</strong>: trộn lại một phần giọng chưa lọc để giọng tự nhiên hơn (mặc định 30 %); càng cao thì lọc càng nhẹ. '
+    + 'Khi bật, tiếng mic trễ thêm khoảng 10 ms và CPU tăng (xem CPU ở ô Mức ra 3 kênh). Bấm <strong>Lưu</strong> để giữ.</p>');
   anchor.after(gate, ns);
   vxUi.gate = { card: gate, body: gate.querySelector('.vx-body'), sliders: {}, checks: {} };
   vxUi.ns = { card: ns, body: ns.querySelector('.vx-body'), sliders: {}, checks: {} };
@@ -5803,7 +5806,8 @@ function buildVxCards() {
     { key: 'gateHold', label: 'Giữ', min: 20, max: 5000, step: 10, fmt: (x) => `${x} ms` },
     { key: 'gateRel', label: 'Nhả', min: 20, max: 3000, step: 10, fmt: (x) => `${x} ms` }]);
   vxSliders(vxUi.ns, ns.querySelector('.ext-sliders'), [
-    { key: 'nsLevel', label: 'Mức lọc', min: 0, max: 9, step: 1, fmt: (x) => (x ? `${x}` : 'Tắt') }]);
+    { key: 'nsLevel', label: 'Mức lọc', min: 0, max: 9, step: 1, fmt: (x) => (x ? `${x}` : 'Tắt') },
+    { key: 'nsDry', label: 'Giữ tiếng gốc', min: 0, max: 100, step: 5, fmt: (x) => `${x}%` }]);
   gate.querySelector('.vx-default').addEventListener('click', () => {
     Object.entries(GATE_DEFAULT).forEach(([k, v]) => sendExt(k, v, 0));
     renderVxUi();
@@ -5873,8 +5877,11 @@ function renderVxUi() {
     }
     if (!ok) return;
     Object.entries(ui.checks).forEach(([k, box]) => { box.checked = !!extState[k]; });
-    Object.entries(ui.sliders).forEach(([k, sl]) => sl.set(extState[k]));
+    Object.entries(ui.sliders).forEach(([k, sl]) => { if (extState[k] != null) sl.set(extState[k]); });
   });
+  // Giữ tiếng gốc: chỉ firmware -135 trở lên
+  const dryRow = vxUi.ns.sliders.nsDry?.input.closest('.ext-slider');
+  if (dryRow) dryRow.hidden = !(ok && extState.vxFmt >= 1);
   // Plate reverb: Room điều khiển độ dày (diffusion) của vang
   const roomName = document.getElementById('rv-room')?.closest('.dyn-fader')?.querySelector('span');
   if (roomName) {
