@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dsp-interface-pot-v104-shop-20261213';
+const CACHE_NAME = 'dsp-interface-pot-v108-x3-20261213';
 const ASSETS = [
   './',
   './index.html',
