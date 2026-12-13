@@ -2299,7 +2299,8 @@ async function performTx(tag) {
     || packet[1] === DSP_CMD_GET_CAPABILITIES
     || packet[1] === DSP_CMD_SET_TOPOLOGY
     || packet[1] === 0x15 // SET_EXT_PARAM: keepalive gửi lặp lại
-    || packet[1] === 0x16; // GET_EXT
+    || packet[1] === 0x16 // GET_EXT
+    || packet[1] === 0x17; // -142 mặc định cửa hàng / reset: bấm lại vẫn gửi
   if (!repeatableCommand && lastTxSignature === signature) {
     setTxStatus('SKIPDUP', 'warn');
     return true;
@@ -4681,7 +4682,9 @@ document.getElementById('btn-cfg-import')?.addEventListener('click', () => {
 });
 document.getElementById('btn-cfg-apply')?.addEventListener('click', async () => {
   if (cfgBusy) return;
-  if (!connected || configSyncResolve) {
+  // Xem trước (mã SP2026, chưa kết nối): nhập để xem trên App, không gửi gì xuống thiết bị.
+  const preview = !connected && document.body.classList.contains('preview-mode');
+  if (!preview && (!connected || configSyncResolve)) {
     cfgMsg('Cần kết nối thiết bị và đồng bộ xong thông số (67/67) mới nhập được.', true);
     return;
   }
@@ -4704,28 +4707,34 @@ document.getElementById('btn-cfg-apply')?.addEventListener('click', async () => 
     document.getElementById('cfg-text').hidden = true;
     const notes = [`Đã nhập ${groups.map((g) => CFG_GROUP_NAMES[g]).join(', ')}.`];
     if (cfg.subSkipped) notes.push('Khác kiểu đường tiếng: giữ nguyên EQ Sub/Kênh 3.');
-    if (cfg.mfxSkipped) notes.push(cfg.mfxSkipped);
+    if (cfg.mfxSkipped) {
+      notes.push(preview && cfg.mfxSkipped.startsWith('Máy này')
+        ? '4 hiệu ứng nhạc chỉ xem được khi kết nối thiết bị.' : cfg.mfxSkipped);
+    }
     if (cfg.clamped) notes.push(`Đã chỉnh ${cfg.clamped} giá trị vượt giới hạn.`);
-    if (r.failed) notes.push(`${r.failed}/${r.total} gói chưa gửi được: kiểm tra kết nối rồi bấm Hoàn tác hoặc nhập lại.`);
+    if (preview) notes.push('Xem trước: chỉ hiện trên App, chưa gửi xuống thiết bị.');
+    else if (r.failed) notes.push(`${r.failed}/${r.total} gói chưa gửi được: kiểm tra kết nối rồi bấm Hoàn tác hoặc nhập lại.`);
     else notes.push('Bấm Lưu để ghi vào bộ nhớ thiết bị.');
-    cfgMsg(notes.join(' '), !!(r.failed || cfg.subSkipped || cfg.clamped || cfg.mfxSkipped));
+    cfgMsg(notes.join(' '), !!((r.failed && !preview) || cfg.subSkipped || cfg.clamped || cfg.mfxSkipped));
   } finally {
     cfgSetBusy(false);
   }
 });
 document.getElementById('btn-cfg-undo')?.addEventListener('click', async (event) => {
   if (cfgBusy || !cfgUndo) return;
-  if (!connected) { cfgMsg('Cần kết nối thiết bị để hoàn tác.', true); return; }
+  const preview = !connected && document.body.classList.contains('preview-mode');
+  if (!connected && !preview) { cfgMsg('Cần kết nối thiết bị để hoàn tác.', true); return; }
   const btn = event.currentTarget;
   cfgSetBusy(true);
   try {
     const r = await applySoundConfig(cfgUndo);
-    if (r.failed) {
+    if (r.failed && !preview) {
       cfgMsg(`${r.failed}/${r.total} gói chưa gửi được, bấm Hoàn tác lần nữa.`, true);
     } else {
       cfgUndo = null;
       btn.hidden = true;
-      cfgMsg('Đã quay lại cấu hình trước khi nhập. Bấm Lưu để ghi vào bộ nhớ thiết bị.');
+      cfgMsg(preview ? 'Đã quay lại cấu hình trước khi nhập (xem trước).'
+        : 'Đã quay lại cấu hình trước khi nhập. Bấm Lưu để ghi vào bộ nhớ thiết bị.');
     }
   } finally {
     cfgSetBusy(false);
@@ -5714,6 +5723,7 @@ function cfgMfxReady() {
     const keys = Object.keys(cfg.mfx);
     for (let i = 0; i < keys.length; i += 1) {
       cfgMsg(`Đang gửi hiệu ứng ${i + 1}/${keys.length}...`);
+      if (!connected && previewDevice) { extState[keys[i]] = cfg.mfx[keys[i]]; continue; } // xem trước: chỉ hiện trên App
       if (!connected) { r.failed += keys.length - i; r.total += keys.length - i; break; }
       const k = keys[i];
       if (extState) extState[k] = cfg.mfx[k];
@@ -5768,6 +5778,7 @@ function syncMusicMasterControl() {
 }
 syncMusicMasterControl();
 
+let previewDevice = false; // 20261211: xem trước SP2026 đang giả một mạch (khối cuối file)
 /* ===== 20261208 FX2: cổng tiếng mic (mã open-gate), Plate reverb, giảm nhiễu mic thử nghiệm (mã open-ns) =====
  * Firmware FX2-134 báo bit 10..12; ext id 0x60..0x64 (cổng), 0x70..0x71 (reverb), 0x78 (giảm nhiễu);
  * đọc ở trang 2 của event 0x8A. Firmware cũ không gửi trang 2: các ô này hiện "chưa hỗ trợ". */
@@ -5780,7 +5791,8 @@ const GATE_DEFAULT = { gateOn: 1, gateOpen: -50, gateFloor: -18, gateHold: 1000,
 const VX_CODES = { 0x6451096e: 'gate', 0x7d3502a2: 'ns', 0x48e6ae0b: 'idle' }; // extCodeHash('open-gate' / 'open-ns' / 'open-quiet')
 const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked', idle: 'spIdleUnlocked' };
 const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)', idle: 'Im lặng khi không dùng' };
-const VX_TAB = (id) => (id === 'idle' ? 'Hệ thống' : 'Mic');
+const VX_TAB = (id) => (id === 'pregain' ? 'Kênh Trái, Phải, Sub và Mic'
+  : ['idle', 'prio', 'shop'].includes(id) ? 'Hệ thống' : 'Mic');
 const IDLE_DEFAULT = { idleThr: -70, idleHold: 2000, idleDac: 1 };
 const vxUnlocked = new Set();
 Object.entries(VX_STORE).forEach(([id, key]) => {
@@ -5908,7 +5920,7 @@ function renderVxUi() {
   const entry = document.getElementById('ext-entry');
   [['gate', DSP_CAP_MIC_GATE], ['ns', DSP_CAP_MIC_NS], ['plate', DSP_CAP_PLATE_REVERB], ['idle', DSP_CAP_MIC_GATE]].forEach(([id, cap]) => {
     const ui = vxUi[id];
-    ui.card.hidden = id === 'plate' ? !(connected && vxCap(cap)) : !vxUnlocked.has(id);
+    ui.card.hidden = id === 'plate' ? !((connected || previewDevice) && vxCap(cap)) : !vxUnlocked.has(id);
     // cổng im lặng chỉ có từ firmware -138 (trang 2 định dạng 2)
     const idOk = ok && (id !== 'idle' || extState.vxFmt >= 2);
     const note = ui.card.querySelector('.vx-note');
@@ -5938,7 +5950,7 @@ function renderVxUi() {
   const roomName = document.getElementById('rv-room')?.closest('.dyn-fader')?.querySelector('span');
   if (roomName) {
     if (!roomName.dataset.base) roomName.dataset.base = roomName.textContent;
-    roomName.textContent = connected && vxCap(DSP_CAP_PLATE_REVERB) ? 'Độ dày (Diffusion)' : roomName.dataset.base;
+    roomName.textContent = (connected || previewDevice) && vxCap(DSP_CAP_PLATE_REVERB) ? 'Độ dày (Diffusion)' : roomName.dataset.base;
   }
 }
 
@@ -5980,4 +5992,442 @@ function renderVxUi() {
     return baseDisc(...args);
   };
 }
+renderVxUi();
+
+/* ===== 20261211: Xem trước (mã SP2026) mở mọi chức năng để chỉnh rồi xuất cấu hình gửi khách =====
+ * App giả một mạch firmware mới nhất với thông số mặc định của firmware; không gửi gì xuống đâu.
+ * Thoát xem trước hoặc bấm kết nối là bỏ mạch giả ngay, để thông số thật của mạch không bị lẫn.
+ * Các chức năng cần mã (open-gate, open-ns, open-quiet, ...) vẫn phải nhập mã như cũ. */
+const PREVIEW_CAPS = DSP_CAP_EXT_CONFIG | DSP_CAP_MUSIC_FX | DSP_CAP_MIC_GATE | DSP_CAP_PLATE_REVERB | DSP_CAP_MIC_NS;
+let previewSaved = null; // giữ thông số đã chỉnh khi thoát rồi vào lại xem trước
+
+function previewDefaultState() {
+  const st = { musicBoost: 0, micBoost: 0, boostMax: 1200, compOn: MICCOMP_DEFAULT.on, compThr: MICCOMP_DEFAULT.thr,
+    compRatio: MICCOMP_DEFAULT.ratio, compAtk: MICCOMP_DEFAULT.atk, compRel: MICCOMP_DEFAULT.rel, compPre: MICCOMP_DEFAULT.pre,
+    fxOk: true, vxOk: true, ...GATE_DEFAULT, rvHighcut: 8000, rvMod: 1, nsLevel: 0, nsDry: 30, vxFmt: 2, idleOn: 0, ...IDLE_DEFAULT };
+  FX_DEFS.forEach((d) => { st[d.on] = 0; Object.assign(st, d.defaults); });
+  return st;
+}
+
+function previewRender() {
+  renderExtUi();
+  renderFxUi();
+}
+
+function previewDeviceOn() {
+  if (connected || previewDevice) return;
+  previewDevice = true;
+  firmwareCapabilities |= PREVIEW_CAPS;
+  extState = previewSaved || previewDefaultState();
+  previewRender();
+}
+
+function previewDeviceOff() {
+  if (!previewDevice) return;
+  previewDevice = false;
+  previewSaved = extState;
+  firmwareCapabilities = 0;
+  extState = null;
+  previewRender();
+}
+
+cfgMfxReady = function () {
+  return (connected || previewDevice) && fxSupported() && !!extState && !!extState.fxOk;
+};
+
+{
+  previewForm?.addEventListener('submit', () => {
+    if (document.body.classList.contains('preview-mode')) previewDeviceOn();
+  });
+  btnPreviewExit?.addEventListener('click', previewDeviceOff);
+  const baseShowConnect = showConnectScreen;
+  showConnectScreen = function (...args) { previewDeviceOff(); return baseShowConnect(...args); };
+  const baseConnect = connectBleWeb;
+  connectBleWeb = function (...args) { previewDeviceOff(); return baseConnect(...args); };
+}
+
+/* ===== 20261213: Ưu tiên xử lý (firmware -140, mã open-prio) =====
+ * ext id 0x80 = mức 1..5, đọc ở trang 3 của event 0x8A (byte 4 = định dạng, byte 5 = mức).
+ * Mức 1 = như các firmware trước (âm thanh trước). Chỉ tác dụng khi đang phát nhạc Bluetooth.
+ * Không nằm trong cấu hình xuất/nhập: đây là cài đặt của mạch, không phải chất âm. */
+const DSP_CAP_SYS_PRIORITY = 1 << 13;
+EXT_ID.prio = 0x80;
+VX_CODES[0x987a5b6b] = 'prio'; // extCodeHash('open-prio')
+VX_STORE.prio = 'spPrioUnlocked';
+VX_NAMES.prio = 'Ưu tiên xử lý';
+try { if (localStorage.getItem(VX_STORE.prio) === '1') vxUnlocked.add('prio'); } catch (_) { /* bỏ qua */ }
+const PRIO_LEVELS = [
+  'Âm thanh trước nhất (mặc định, như các bản trước)',
+  'Nhường một chút cho app và màn hình',
+  'Cân bằng',
+  'Ưu tiên app và màn hình',
+  'App và màn hình trước nhất (nhạc Bluetooth có thể hụt vài ms)'];
+let prioLevel = null; // null = chưa đọc được trang 3
+let prioRetry = 0;
+
+function buildPrioCard() {
+  if (vxUi.prio || !vxUi.idle) return;
+  const card = vxCard('prio', 'Ưu tiên xử lý',
+    '<div class="prio-list" role="radiogroup" aria-label="Mức ưu tiên xử lý">'
+    + PRIO_LEVELS.map((t, i) => `<label class="ext-check"><input type="radio" name="prio-level" value="${i + 1}" /> <strong>${i + 1}</strong>&nbsp;${t}</label>`).join('')
+    + '</div><p class="system-note">Chỉ có tác dụng khi đang phát nhạc Bluetooth. Mức càng cao thì app phản hồi nhanh hơn, ít rớt kết nối hơn và màn hình chạy mượt hơn, '
+    + 'đổi lại nhạc Bluetooth có thể hụt tiếng rất ngắn (nghe "tách" hoặc khựng) khi mạch đang bận, nhất là lúc bật Giảm nhiễu mic hoặc nhiều hiệu ứng. '
+    + 'Nhạc AUX và mic không bị ảnh hưởng. Nếu nghe tiếng hụt thì hạ mức xuống. Bấm <strong>Lưu</strong> để giữ.</p>');
+  vxUi.idle.card.after(card);
+  vxUi.prio = { card, body: card.querySelector('.vx-body'), sliders: {}, checks: {} };
+  card.querySelectorAll('input[name="prio-level"]').forEach((r) => r.addEventListener('change', () => {
+    if (!r.checked) return;
+    prioLevel = Number(r.value);
+    sendExt('prio', prioLevel, 0);
+  }));
+}
+
+function renderPrioUi() {
+  buildPrioCard();
+  const ui = vxUi.prio;
+  if (!ui) return;
+  ui.card.hidden = !vxUnlocked.has('prio');
+  const ok = connected && vxCap(DSP_CAP_SYS_PRIORITY) && prioLevel != null;
+  const note = ui.card.querySelector('.vx-note');
+  note.hidden = ok;
+  note.textContent = !connected ? 'Kết nối mạch để chỉnh.'
+    : !vxCap(DSP_CAP_SYS_PRIORITY) ? 'Firmware trên máy này chưa hỗ trợ (cần bản -140 trở lên).'
+      : 'Đang đọc thông số từ mạch...';
+  extDim(ui.body, !ok);
+  ui.card.querySelectorAll('input[name="prio-level"]').forEach((r) => { r.checked = ok && Number(r.value) === prioLevel; });
+  const entry = document.getElementById('ext-entry');
+  if (!entry) return;
+  let row = document.getElementById('vx-lock-prio');
+  if (!row) {
+    row = document.createElement('div');
+    row.id = 'vx-lock-prio';
+    row.className = 'vx-lock-row';
+    row.innerHTML = `<p class="system-note">Đã mở <strong>${VX_NAMES.prio}</strong> trong tab ${VX_TAB('prio')}.</p><button type="button">Khóa</button>`;
+    entry.parentNode.insertBefore(row, document.getElementById('ext-unlocked'));
+    row.querySelector('button').addEventListener('click', () => vxSetUnlocked('prio', false));
+  }
+  row.hidden = !vxUnlocked.has('prio');
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && bytes[3] === 3) {
+      prioLevel = bytes[4] >= 1 && bytes[5] >= 1 && bytes[5] <= 5 ? bytes[5] : null;
+      renderPrioUi();
+      return !!extState;
+    }
+    if (!extState) prioRetry = 0; // kết nối mới
+    const r = baseParse(bytes);
+    if (r && bytes[3] === 0 && vxCap(DSP_CAP_SYS_PRIORITY) && prioLevel == null) {
+      // Có trang 3 nhưng chưa thấy: hỏi lại (tối đa 3 lần), để sau lượt hỏi lại trang 2.
+      setTimeout(() => {
+        if (connected && prioLevel == null && prioRetry < 3) { prioRetry++; sendTx('ext-get'); }
+      }, 2500);
+    }
+    return r;
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderPrioUi();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    prioLevel = null;
+    prioRetry = 0;
+    return baseDisc(...args);
+  };
+}
+renderVxUi();
+
+/* ===== 20261213: báo màn hình OLED mất phản hồi vào nhật ký (firmware -141) =====
+ * Gói trạng thái nguồn 0x85, byte 7: bit 3 = OLED đang không phản hồi (mạch ghi I2C không được),
+ * bit 5..7 = số lần OLED rớt chưa báo (tối đa 7). Gói gửi khoảng 3,5 giây một lần.
+ * Firmware cũ và bản triết áp luôn để 0 ở các bit này nên không ghi dòng nào. */
+const OLED_WIRE_HINT = 'kiểm tra dây nối màn hình (đứt, lỏng hoặc tiếp xúc kém).';
+const OLED_FLAP_LOG_MS = 30000; // dây chập chờn: gộp lại, tối đa một dòng mỗi 30 giây
+let oledDownPrev = null; // null = chưa nhận gói nào từ lần kết nối này
+let oledFlapPending = 0;
+let oledFlapLogAt = -Infinity;
+
+function oledHealthReport(flags) {
+  const down = (flags & 8) !== 0;
+  let drops = (flags >> 5) & 7;
+  if (down && !oledDownPrev) {
+    appendRxLog(`Màn hình OLED không phản hồi: ${OLED_WIRE_HINT}`);
+    drops = Math.max(0, drops - 1); // lần rớt này chính là lần vừa báo
+  } else if (!down && oledDownPrev) {
+    appendRxLog('Màn hình OLED đã phản hồi lại.');
+  }
+  oledDownPrev = down;
+  oledFlapPending += drops;
+  if (oledFlapPending && Date.now() - oledFlapLogAt >= OLED_FLAP_LOG_MS) {
+    const n = oledFlapPending >= 7 ? 'nhiều lần' : `${oledFlapPending} lần`;
+    appendRxLog(`Màn hình OLED chập chờn: mất phản hồi ${n} rồi tự kết nối lại; ${OLED_WIRE_HINT}`);
+    oledFlapPending = 0;
+    oledFlapLogAt = Date.now();
+  }
+}
+
+{
+  const basePower = applyPowerStatus;
+  applyPowerStatus = function (value, bytes) {
+    const r = basePower(value, bytes);
+    if (r) oledHealthReport(bytes[7]);
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    oledDownPrev = null;
+    oledFlapPending = 0;
+    oledFlapLogAt = -Infinity;
+    return baseDisc(...args);
+  };
+}
+
+/* ===== 20261213: Mặc định cửa hàng (open-shop), Pregain + bật/tắt EQ (open-pregain), firmware -142 =====
+ * Lệnh 0x17 [op arg]: 1 = lưu mặc định cửa hàng, 2 = reset xuất xưởng, 3 = về mặc định nhóm EQ (arg = 0..4).
+ * ext 0x81..0x85 = pregain (centi-dB) của L, R, Sub, Mic1, Mic2; ext 0x86 = mặt nạ bật EQ.
+ * Trang 3 định dạng 2: byte 6 bit0 = đã lưu mặc định cửa hàng, byte 7 = mặt nạ, byte 8..17 = pregain. */
+const DSP_CMD_SHOP = 0x17;
+const DSP_CAP_SHOP_DEFAULT = 1 << 14;
+const PG_SIDES = [['ch-l', 0, 'Kênh Trái'], ['ch-r', 0, 'Kênh Phải'], ['ch-sub', 0, 'Kênh Sub'], ['mic', 0, 'Mic 1'], ['mic', 1, 'Mic 2']];
+PG_SIDES.forEach((_, t) => { EXT_ID[`pg${t}`] = 0x81 + t; });
+EXT_ID.eqMask = 0x86;
+VX_CODES[0xe417ab15] = 'shop'; // extCodeHash('open-shop')
+VX_CODES[0x2bbf812d] = 'pregain'; // extCodeHash('open-pregain')
+VX_STORE.shop = 'spShopUnlocked';
+VX_STORE.pregain = 'spPregainUnlocked';
+VX_NAMES.shop = 'Mặc định cửa hàng';
+VX_NAMES.pregain = 'Pregain và bật/tắt EQ';
+['shop', 'pregain'].forEach((id) => {
+  try { if (localStorage.getItem(VX_STORE[id]) === '1') vxUnlocked.add(id); } catch (_) { /* bỏ qua */ }
+});
+let eqTrim = null; // null = chưa đọc được trang 3 định dạng 2
+let shopPendingOp = 0;
+const pgUi = [];
+let shopUi = null;
+
+function shopOk() {
+  return connected && vxCap(DSP_CAP_SHOP_DEFAULT) && eqTrim != null;
+}
+
+function shopNote() {
+  return !connected ? 'Kết nối mạch để chỉnh.'
+    : !vxCap(DSP_CAP_SHOP_DEFAULT) ? 'Firmware trên máy này chưa hỗ trợ (cần bản -142 trở lên).'
+      : 'Đang đọc thông số từ mạch...';
+}
+
+function codeBadge() {
+  return '<span class="code-badge">Mở bằng mã</span>';
+}
+
+async function sendShopOp(op, arg) {
+  shopPendingOp = op;
+  return sendTx(`shop-op:${op}:${arg}`);
+}
+
+function vxLockRow(id) {
+  const entry = document.getElementById('ext-entry');
+  if (!entry) return;
+  let row = document.getElementById(`vx-lock-${id}`);
+  if (!row) {
+    row = document.createElement('div');
+    row.id = `vx-lock-${id}`;
+    row.className = 'vx-lock-row';
+    row.innerHTML = `<p class="system-note">Đã mở <strong>${VX_NAMES[id]}</strong> trong tab ${VX_TAB(id)}.</p><button type="button">Khóa</button>`;
+    entry.parentNode.insertBefore(row, document.getElementById('ext-unlocked'));
+    row.querySelector('button').addEventListener('click', () => vxSetUnlocked(id, false));
+  }
+  row.hidden = !vxUnlocked.has(id);
+}
+
+function buildShopUi() {
+  if (shopUi) return;
+  const reset = document.querySelector('.reset-card');
+  if (!reset) return;
+  const card = vxCard('shop', `Mặc định cửa hàng ${codeBadge()}`,
+    '<p class="system-note" id="shop-status"></p>'
+    + '<div class="tone-cal-actions"><button type="button" id="btn-shop-save">Lưu làm mặc định cửa hàng</button>'
+    + '<button type="button" id="btn-shop-factory">Reset xuất xưởng</button></div>'
+    + '<p class="system-note"><strong>Lưu làm mặc định cửa hàng</strong>: chụp toàn bộ thông số đang chạy vào vùng nhớ riêng. '
+    + 'Từ đó nút <strong>Đặt lại thông số</strong> (kể cả trên app cũ) đưa máy về đúng bộ thông số này. '
+    + '<strong>Reset xuất xưởng</strong>: về thông số gốc của firmware, mặc định cửa hàng vẫn giữ. '
+    + 'Cả hai đều không xóa Mode 1–5 và tên Bluetooth. Sau khi reset, bấm <strong>Lưu</strong> nếu muốn giữ khi tắt nguồn.</p>');
+  card.classList.add('system-control-card');
+  reset.after(card);
+  shopUi = { card, body: card.querySelector('.vx-body') };
+  card.querySelector('#btn-shop-save').addEventListener('click', () => {
+    if (!window.confirm('Lưu toàn bộ thông số đang chạy làm mặc định cửa hàng? Mặc định cửa hàng cũ sẽ bị ghi đè.')) return;
+    appendRxLog('Yêu cầu lưu mặc định cửa hàng');
+    sendShopOp(1, 0);
+  });
+  card.querySelector('#btn-shop-factory').addEventListener('click', () => {
+    if (!window.confirm('Đưa mạch về thông số gốc của firmware? Mặc định cửa hàng, Mode 1–5 và tên Bluetooth vẫn giữ.')) return;
+    appendRxLog('Yêu cầu reset xuất xưởng');
+    sendShopOp(2, 0);
+  });
+}
+
+function buildPregainUi() {
+  if (pgUi.length) return;
+  PG_SIDES.forEach(([panel, index, name], t) => {
+    const host = document.querySelectorAll(`#${panel} .eq-panel`)[index];
+    if (!host) return;
+    const row = document.createElement('div');
+    row.className = 'pg-row';
+    row.id = `pg-row-${t}`;
+    row.hidden = true;
+    row.innerHTML = `<p class="system-note vx-note"></p><div class="vx-body"><div class="pg-head">`
+      + `<label class="ext-check"><input type="checkbox" /> Bật EQ ${name}</label>${codeBadge()}</div>`
+      + '<div class="ext-sliders"></div><div class="tone-cal-actions"><button type="button" class="pg-default">Về mặc định</button></div>'
+      + '<p class="system-note"><strong>Pregain</strong> nâng hoặc hạ cả bộ EQ trước khi lọc. Khi nhiều dải đang cộng cao mà nghe vỡ tiếng thì hạ Pregain. '
+      + 'Bỏ chọn <strong>Bật EQ</strong> để nghe tiếng chưa qua EQ (so trước/sau). Bấm <strong>Lưu</strong> để giữ.</p></div>';
+    host.prepend(row);
+    const box = row.querySelector('input[type="checkbox"]');
+    box.addEventListener('change', () => {
+      if (!eqTrim) return;
+      eqTrim.mask = box.checked ? (eqTrim.mask | (1 << t)) : (eqTrim.mask & ~(1 << t));
+      sendExt('eqMask', eqTrim.mask, 0);
+    });
+    const slider = extSlider(row.querySelector('.ext-sliders'), {
+      label: 'Pregain', min: -1200, max: 1200, step: 50,
+      fmt: (x) => minus(`${x > 0 ? '+' : ''}${(x / 100).toFixed(1)} dB`),
+      onInput: (x) => { if (eqTrim) eqTrim.pg[t] = x; sendExt(`pg${t}`, x); },
+    });
+    row.querySelector('.pg-default').addEventListener('click', () => sendShopOp(3, t));
+    pgUi[t] = { row, body: row.querySelector('.vx-body'), box, slider };
+  });
+}
+
+function renderShopUi() {
+  buildShopUi();
+  buildPregainUi();
+  const ok = shopOk();
+  if (shopUi) {
+    shopUi.card.hidden = !vxUnlocked.has('shop');
+    const note = shopUi.card.querySelector('.vx-note');
+    note.hidden = ok;
+    note.textContent = shopNote();
+    extDim(shopUi.body, !ok);
+    shopUi.card.querySelector('#shop-status').textContent = !ok ? ''
+      : eqTrim.shop ? 'Mạch đã có mặc định cửa hàng: nút Đặt lại thông số sẽ về bộ thông số này.'
+        : 'Chưa lưu mặc định cửa hàng: nút Đặt lại thông số đang về thông số gốc firmware.';
+  }
+  pgUi.forEach((ui, t) => {
+    if (!ui) return;
+    ui.row.hidden = !vxUnlocked.has('pregain');
+    const note = ui.row.querySelector('.vx-note');
+    note.hidden = ok;
+    note.textContent = shopNote();
+    extDim(ui.body, !ok);
+    if (!ok) return;
+    ui.box.checked = !!(eqTrim.mask & (1 << t));
+    ui.slider.set(eqTrim.pg[t]);
+  });
+  vxLockRow('shop');
+  vxLockRow('pregain');
+}
+
+/* "Đang mở bằng mã": các dòng Khóa đang có gom dưới một tiêu đề, kèm nút Khóa tất cả. */
+function buildOpenList() {
+  const card = document.getElementById('ext-card');
+  const msg = document.getElementById('ext-msg');
+  if (!card || !msg || document.getElementById('vx-open-head')) return;
+  const head = document.createElement('p');
+  head.id = 'vx-open-head';
+  head.className = 'vx-open-head';
+  head.hidden = true;
+  head.textContent = 'Đang mở bằng mã';
+  msg.after(head);
+  const all = document.createElement('div');
+  all.id = 'vx-lock-all';
+  all.className = 'tone-cal-actions';
+  all.hidden = true;
+  all.innerHTML = '<button type="button">Khóa tất cả</button>';
+  card.appendChild(all);
+  all.querySelector('button').addEventListener('click', () => {
+    if (!document.getElementById('ext-unlocked')?.hidden) setExtUnlocked(false);
+    if (!document.getElementById('gain-lock-row')?.hidden) setGainUnlocked(false);
+    if (!document.getElementById('cfg-lock-row')?.hidden) setCfgUnlocked(false);
+    [...vxUnlocked].forEach((id) => vxSetUnlocked(id, false));
+    if (extMsg) { extMsg.hidden = false; extMsg.textContent = 'Đã khóa tất cả chức năng mở bằng mã.'; }
+  });
+  const update = () => {
+    const open = [...card.querySelectorAll('#ext-unlocked, #gain-lock-row, #cfg-lock-row, .vx-lock-row')].some((r) => !r.hidden);
+    // Chỉ gán khi đổi: gán lại cùng giá trị vẫn báo cho MutationObserver, sẽ lặp vô hạn.
+    if (head.hidden === open) head.hidden = !open;
+    if (all.hidden === open) all.hidden = !open;
+  };
+  new MutationObserver(update).observe(card, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+  update();
+}
+
+/* Nhãn "Mở bằng mã" trên các thẻ đang có (không ghi tên mã). */
+function addCodeBadges() {
+  ['meter-card', 'cfg-card', 'gate-card', 'ns-card', 'idle-card', 'prio-card'].forEach((id) => {
+    const h = document.querySelector(`#${id} h3`);
+    if (h && !h.querySelector('.code-badge')) h.insertAdjacentHTML('beforeend', ` ${codeBadge()}`);
+  });
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && bytes[3] === 3) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      eqTrim = bytes[4] >= 2 ? {
+        shop: bytes[6] & 1, mask: bytes[7], pg: PG_SIDES.map((_, t) => v.getInt16(8 + 2 * t, true)),
+      } : null;
+    }
+    const r = baseParse(bytes);
+    if (bytes[3] === 3) renderShopUi();
+    return r;
+  };
+  const baseBuild = buildBlePacket;
+  buildBlePacket = function (tag) {
+    const m = /^shop-op:([1-3]):([0-4])$/.exec(tag);
+    if (m) { lastPacketError = ''; return Uint8Array.of(0xa5, DSP_CMD_SHOP, Number(m[1]), Number(m[2])); }
+    return baseBuild(tag);
+  };
+  const baseRx = handleBleRxNotification;
+  handleBleRxNotification = function (event) {
+    const value = event?.target?.value;
+    const bytes = value?.byteLength >= 4 ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : null;
+    if (!bytes || bytes[0] !== 0xa5 || bytes[1] !== 0x80 || bytes[2] !== DSP_CMD_SHOP) return baseRx(event);
+    const ok = bytes[3] === 0;
+    const op = shopPendingOp;
+    shopPendingOp = 0;
+    baseRx(event);
+    if (op === 1) {
+      setTxStatus(ok ? 'đã lưu mặc định cửa hàng' : `lưu mặc định cửa hàng lỗi ${bytes[3]}`, ok ? 'ok' : 'bad');
+      appendRxLog(ok ? 'Đã lưu mặc định cửa hàng' : `Không lưu được mặc định cửa hàng (lỗi ${bytes[3]})`);
+    } else if (op === 2) {
+      appendRxLog(ok ? 'Đã reset xuất xưởng' : `Reset xuất xưởng lỗi ${bytes[3]}`);
+      // Cùng đường làm mới giao diện như ACK của Đặt lại thông số (firmware gửi lại toàn bộ cấu hình).
+      const ack = Uint8Array.of(0xa5, 0x80, DSP_CMD_RESET_DEFAULTS, bytes[3]);
+      baseRx({ target: { value: new DataView(ack.buffer) } });
+      return;
+    } else if (op === 3 && !ok) {
+      appendRxLog(`Về mặc định EQ lỗi ${bytes[3]}`);
+    }
+    if (ok) setTimeout(() => { if (connected) sendTx('ext-get'); }, 300);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderShopUi();
+    addCodeBadges();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    eqTrim = null;
+    shopPendingOp = 0;
+    return baseDisc(...args);
+  };
+}
+buildOpenList();
 renderVxUi();

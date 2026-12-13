@@ -4385,6 +4385,12 @@ textarea[hidden] + .copy-row, textarea:not([readonly]) + .copy-row { display: no
 .btn-copy { min-width: 110px; }
 
 /* 20261208 FX2: cổng tiếng mic, giảm nhiễu thử nghiệm, Plate reverb */
-#gate-card[hidden], #ns-card[hidden], #idle-card[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
+#gate-card[hidden], #ns-card[hidden], #idle-card[hidden], #prio-card[hidden], #shop-card[hidden], .pg-row[hidden], #vx-open-head[hidden], #vx-lock-all[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
 #mic .vx-card > h3 { box-shadow: inset 4px 0 0 var(--ch); padding-left: 10px; }
 #rv-plate-row { margin-top: 8px; }
+.prio-list .ext-check { align-items: flex-start; }
+.prio-list input[type="radio"] { margin-top: 3px; }
+.code-badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; vertical-align: middle; color: #8a5a00; background: #fff2cc; border: 1px solid #e8c56a; }
+.pg-row { margin: 0 0 12px; padding: 10px 12px; border: 1px dashed #e8c56a; border-radius: 10px; }
+.pg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.vx-open-head { margin: 12px 0 4px; font-weight: 600; }
