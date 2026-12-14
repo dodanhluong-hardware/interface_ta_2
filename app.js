@@ -5793,7 +5793,7 @@ const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked', idle: 'spIdleUnlo
 const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)', idle: 'Im lặng khi không dùng' };
 const VX_TAB = (id) => (id === 'pregain' ? 'Kênh Trái, Phải, Sub và Mic'
   : id === 'auxgate' ? 'Xử lý nhạc'
-    : ['idle', 'prio', 'shop', 'limit', 'start'].includes(id) ? 'Hệ thống' : 'Mic');
+    : ['idle', 'prio', 'shop', 'limit', 'start', 'amp'].includes(id) ? 'Hệ thống' : 'Mic');
 const IDLE_DEFAULT = { idleThr: -70, idleHold: 2000, idleDac: 1 };
 const vxUnlocked = new Set();
 Object.entries(VX_STORE).forEach(([id, key]) => {
@@ -6873,6 +6873,149 @@ function renderX3Ui() {
     x3State = null;
     x3Pages = 0;
     x3Retry = 0;
+    return baseDisc(...args);
+  };
+}
+renderVxUi();
+
+/* ===== 20261214: Im lặng nhanh khi đã dừng nhạc (thẻ Im lặng khi không dùng, mã open-quiet) và
+ * Tắt ampli khi im (open-amp), firmware -146 =====
+ * ext 0xA5 chờ khi nguồn nhạc im hẳn (ms), 0xA6 bật tắt ampli, 0xA7 trễ tắt ampli (ms), 0xA8 chờ ampli bật (ms).
+ * Đọc ở trang 8 (byte 12 = mạch có chân AMP_EN). Thời gian chờ thường xuống được 0,1 s. */
+Object.assign(EXT_ID, { idleFast: 0xa5, ampOn: 0xa6, ampDelay: 0xa7, ampWake: 0xa8 });
+VX_CODES[0x5328c60d] = 'amp'; // extCodeHash('open-amp')
+VX_STORE.amp = 'spAmpUnlocked';
+VX_NAMES.amp = 'Tắt ampli khi im';
+try { if (localStorage.getItem(VX_STORE.amp) === '1') vxUnlocked.add('amp'); } catch (_) { /* bỏ qua */ }
+const X4_DEFAULT = { idleFast: 100, ampOn: 0, ampDelay: 2000, ampWake: 80 };
+let x4State = null; // trang 8
+let x4Retry = 0;
+let x4Ui = null;
+
+function x4Supported() {
+  return x2Supported() && x2LastPage >= 8;
+}
+
+function buildX4Ui() {
+  if (x4Ui) return;
+  const idle = vxUi.idle?.card;
+  if (!idle) return;
+  // Thẻ Im lặng khi không dùng: thêm thanh chờ nhanh (chỉ hiện với firmware -146)
+  const host = idle.querySelector('.ext-sliders');
+  const fast = extSlider(host, { label: 'Chờ khi đã dừng nhạc', min: 20, max: 500, step: 10, fmt: (x) => `${x} ms`,
+    onInput: (x) => { if (x4State) x4State.idleFast = x; sendExt('idleFast', x); } });
+  const fastRow = fast.input.closest('.ext-slider');
+  fastRow.hidden = true;
+  const fastNote = document.createElement('p');
+  fastNote.className = 'system-note x4-fast-note';
+  fastNote.hidden = true;
+  fastNote.innerHTML = '<strong>Chờ khi đã dừng nhạc</strong>: khi điện thoại đã dừng phát (hoặc Gate nhạc AUX đã đóng) và không hát, loa im sau thời gian ngắn này thay vì chờ hết <strong>Thời gian chờ</strong>. '
+    + 'Nhạc đang chạy nhưng nhỏ thì vẫn chờ đủ Thời gian chờ, nên không cắt nhầm đoạn nhạc nhẹ. Mặc định 100 ms.';
+  host.after(fastNote);
+  idle.querySelector('.vx-default').addEventListener('click', () => {
+    if (!x4Supported()) return;
+    if (x4State) x4State.idleFast = X4_DEFAULT.idleFast;
+    sendExt('idleFast', X4_DEFAULT.idleFast, 0);
+  });
+  const card = vxCard('amp', `Tắt ampli khi im ${codeBadge()}`,
+    '<p class="system-note amp-warn" hidden></p>'
+    + '<label class="ext-check"><input type="checkbox" data-x4-key="ampOn" /> Tắt ampli khi loa đã im</label><div class="ext-sliders"></div>'
+    + '<div class="tone-cal-actions"><button type="button" class="vx-default">Về mặc định</button></div>'
+    + '<p class="system-note">Dùng cùng thẻ <strong>Im lặng khi không dùng</strong> (phải bật thẻ đó). Sau khi loa đã im được <strong>Trễ tắt ampli</strong>, mạch tắt ampli qua chân AMP_EN nên hết cả tiếng xì của ampli. '
+    + 'Khi có nhạc hoặc tiếng mic, ampli bật lại và loa giữ im thêm <strong>Chờ ampli bật</strong> để ampli khởi động xong, tránh tiếng "bụp"; phần đầu nhạc trong khoảng này bị bỏ qua. '
+    + 'Chỉ dùng khi chân AMP_EN của mạch nối vào chân bật/tắt (EN, SD, MUTE) của ampli. Nếu ampli không tắt, hoặc nghe "bụp" khi bật lại, tăng Chờ ampli bật hoặc bỏ chọn ô trên. '
+    + 'Mặc định: tắt, 2.0 s, 80 ms. Bấm <strong>Lưu</strong> để giữ.</p>');
+  card.classList.add('system-control-card');
+  idle.after(card);
+  const ui = { card, body: card.querySelector('.vx-body'), sliders: {}, fast, fastRow, fastNote };
+  const shost = card.querySelector('.ext-sliders');
+  ui.sliders.ampDelay = extSlider(shost, { label: 'Trễ tắt ampli', min: 0, max: 10000, step: 100, fmt: (x) => `${(x / 1000).toFixed(1)} s`,
+    onInput: (x) => { if (x4State) x4State.ampDelay = x; sendExt('ampDelay', x); } });
+  ui.sliders.ampWake = extSlider(shost, { label: 'Chờ ampli bật', min: 0, max: 500, step: 10, fmt: (x) => `${x} ms`,
+    onInput: (x) => { if (x4State) x4State.ampWake = x; sendExt('ampWake', x); } });
+  card.querySelector('[data-x4-key="ampOn"]').addEventListener('change', (e) => {
+    if (x4State) x4State.ampOn = e.target.checked ? 1 : 0;
+    sendExt('ampOn', e.target.checked ? 1 : 0, 0);
+    renderX4Ui();
+  });
+  card.querySelector('.vx-default').addEventListener('click', () => sendShopOp(3, 14));
+  x4Ui = ui;
+}
+
+function renderX4Ui() {
+  buildX4Ui();
+  if (!x4Ui) return;
+  const sup = connected && x4Supported();
+  const ok = sup && x4State != null;
+  // Thẻ Im lặng khi không dùng
+  x4Ui.fastRow.hidden = !sup;
+  x4Ui.fastNote.hidden = !sup;
+  if (ok) x4Ui.fast.set(x4State.idleFast);
+  const hold = vxUi.idle?.sliders.idleHold;
+  if (hold) {
+    const min = sup ? '100' : '500';
+    if (hold.input.min !== min) { hold.input.min = min; hold.input.step = min; }
+    if (extState && extState.idleHold != null && !vxUi.idle.body.classList.contains('ext-off')) hold.set(extState.idleHold);
+  }
+  // Thẻ Tắt ampli khi im
+  const card = x4Ui.card;
+  card.hidden = !vxUnlocked.has('amp');
+  const note = card.querySelector('.vx-note');
+  note.hidden = ok;
+  note.textContent = !connected ? 'Kết nối mạch để chỉnh.'
+    : (!vxCap(DSP_CAP_ADC_PGA) || (x2LastPage != null && x2LastPage < 8)) ? 'Firmware trên máy này chưa hỗ trợ (cần bản -146 trở lên).'
+      : 'Đang đọc thông số từ mạch...';
+  extDim(x4Ui.body, !ok);
+  vxLockRow('amp');
+  const warn = card.querySelector('.amp-warn');
+  if (!ok) { warn.hidden = true; return; }
+  card.querySelector('[data-x4-key="ampOn"]').checked = !!x4State.ampOn;
+  x4Ui.sliders.ampDelay.set(x4State.ampDelay);
+  x4Ui.sliders.ampWake.set(x4State.ampWake);
+  const msg = !x4State.hasAmpPin ? 'Firmware của mạch này không điều khiển chân AMP_EN, chức năng không có tác dụng.'
+    : (x4State.ampOn && extState && !extState.idleOn) ? 'Đang chưa bật Im lặng khi không dùng: ampli sẽ không tắt.' : '';
+  warn.hidden = !msg;
+  warn.textContent = msg;
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && bytes[3] === 8) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      x4State = bytes[4] >= 1 ? {
+        ampOn: bytes[5] & 1, idleFast: v.getUint16(6, true), ampDelay: v.getUint16(8, true),
+        ampWake: v.getUint16(10, true), hasAmpPin: bytes[12] === 1,
+      } : null;
+      renderX4Ui();
+      return !!extState;
+    }
+    if (!extState) x4Retry = 0; // kết nối mới
+    const r = baseParse(bytes);
+    if (bytes[3] === 4 || bytes[3] === 2) renderX4Ui();
+    if (r && bytes[3] === 0 && vxCap(DSP_CAP_ADC_PGA)) {
+      // Trang 8 là trang cuối của -146: chưa thấy thì hỏi lại (tối đa 3 lần).
+      setTimeout(() => {
+        if (connected && x4Supported() && x4State == null && x4Retry < 3) { x4Retry++; sendTx('ext-get'); }
+      }, 5500);
+    }
+    return r;
+  };
+  const baseBuild = buildBlePacket;
+  buildBlePacket = function (tag) {
+    if (tag === 'shop-op:3:14') { lastPacketError = ''; return Uint8Array.of(0xa5, DSP_CMD_SHOP, 3, 14); }
+    return baseBuild(tag);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderX4Ui();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    x4State = null;
+    x4Retry = 0;
     return baseDisc(...args);
   };
 }
