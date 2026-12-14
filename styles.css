@@ -4385,7 +4385,7 @@ textarea[hidden] + .copy-row, textarea:not([readonly]) + .copy-row { display: no
 .btn-copy { min-width: 110px; }
 
 /* 20261208 FX2: cổng tiếng mic, giảm nhiễu thử nghiệm, Plate reverb */
-#gate-card[hidden], #ns-card[hidden], #idle-card[hidden], #prio-card[hidden], #shop-card[hidden], #adc-card[hidden], #auxgate-card[hidden], #vocal-card[hidden], #echocut-card[hidden], #limit-card[hidden], #makeup-card[hidden], #microom-card[hidden], #gatepro-card[hidden], #start-card[hidden], #amp-card[hidden], .x4-fast-note[hidden], .amp-warn[hidden], .ext-slider[hidden], .pg-row[hidden], #vx-open-head[hidden], #vx-lock-all[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
+#gate-card[hidden], #ns-card[hidden], #idle-card[hidden], #prio-card[hidden], #shop-card[hidden], #adc-card[hidden], #auxgate-card[hidden], #vocal-card[hidden], #echocut-card[hidden], #limit-card[hidden], #makeup-card[hidden], #microom-card[hidden], #gatepro-card[hidden], #start-card[hidden], #amp-card[hidden], .idle-live[hidden], .idle-live-hint[hidden], .x4-fast-note[hidden], .amp-warn[hidden], .ext-slider[hidden], .pg-row[hidden], #vx-open-head[hidden], #vx-lock-all[hidden], #rv-plate-row[hidden], .vx-lock-row[hidden], .vx-note[hidden], .ext-slider[hidden] { display: none !important; }
 #mic .vx-card > h3 { box-shadow: inset 4px 0 0 var(--ch); padding-left: 10px; }
 #rv-plate-row { margin-top: 8px; }
 .prio-list .ext-check { align-items: flex-start; }
@@ -4396,3 +4396,7 @@ textarea[hidden] + .copy-row, textarea:not([readonly]) + .copy-row { display: no
 .vx-open-head { margin: 12px 0 4px; font-weight: 600; }
 #echocut-card { margin-top: 12px; padding: 10px 12px; border: 1px dashed #e8c56a; border-radius: 10px; }
 .x2-cut-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.idle-live { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: rgba(232, 197, 106, 0.08); }
+.idle-live-hint { color: #e8a84a; }
+/* x5b: .system-control-card label is a grid; keep checkbox + text on one line */
+.system-control-card label.ext-check { display: flex; align-items: center; gap: 8px; }

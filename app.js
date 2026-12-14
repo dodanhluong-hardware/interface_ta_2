@@ -4697,7 +4697,7 @@ document.getElementById('btn-cfg-apply')?.addEventListener('click', async () => 
     cfgMsg(`${error.message}. Thiết bị giữ nguyên.`, true);
     return;
   }
-  const before = parseSoundConfig(JSON.stringify(exportSoundConfig()), groups);
+  const before = parseSoundConfig(JSON.stringify(exportSoundConfig(cfg.pro ? Object.keys(cfg.pro) : [])), groups);
   cfgSetBusy(true);
   try {
     const r = await applySoundConfig(cfg);
@@ -4711,11 +4711,12 @@ document.getElementById('btn-cfg-apply')?.addEventListener('click', async () => 
       notes.push(preview && cfg.mfxSkipped.startsWith('Máy này')
         ? '4 hiệu ứng nhạc chỉ xem được khi kết nối thiết bị.' : cfg.mfxSkipped);
     }
+    if (cfg.proNote) notes.push(cfg.proNote);
     if (cfg.clamped) notes.push(`Đã chỉnh ${cfg.clamped} giá trị vượt giới hạn.`);
     if (preview) notes.push('Xem trước: chỉ hiện trên App, chưa gửi xuống thiết bị.');
     else if (r.failed) notes.push(`${r.failed}/${r.total} gói chưa gửi được: kiểm tra kết nối rồi bấm Hoàn tác hoặc nhập lại.`);
     else notes.push('Bấm Lưu để ghi vào bộ nhớ thiết bị.');
-    cfgMsg(notes.join(' '), !!((r.failed && !preview) || cfg.subSkipped || cfg.clamped || cfg.mfxSkipped));
+    cfgMsg(notes.join(' '), !!((r.failed && !preview) || cfg.subSkipped || cfg.clamped || cfg.mfxSkipped || cfg.proBad));
   } finally {
     cfgSetBusy(false);
   }
@@ -7020,3 +7021,246 @@ function renderX4Ui() {
   };
 }
 renderVxUi();
+
+/* ===== 20261214: Đo trực tiếp của Im lặng khi không dùng (firmware -147, gói 0x8C mỗi lần gửi trạng thái nguồn) =====
+ * Cho thấy mức tiếng ra loa mà mạch so với Ngưỡng, loa đang mở hay đã im, ampli bật hay tắt; ghi Nhật ký khi đổi. */
+const DSP_EVENT_IDLE_STATUS = 0x8c;
+let idleLive = null; // gói gần nhất
+
+const idleDb = (d) => (d <= -96 ? 'im hẳn' : d <= -91 ? 'dưới −90 dB' : minus(`${d} dB`));
+
+function renderIdleLive() {
+  const card = vxUi.idle?.card;
+  if (!card) return;
+  let box = card.querySelector('.idle-live');
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'idle-live';
+    box.innerHTML = '<p class="system-note idle-live-now"></p><p class="system-note idle-live-hint"></p>';
+    card.querySelector('.vx-body .tone-cal-actions')?.before(box);
+  }
+  box.hidden = !(connected && idleLive);
+  if (box.hidden) return;
+  const s = idleLive;
+  const state = !s.on ? 'chưa bật' : s.closed ? (s.gainZero ? 'đã im' : 'đang hạ tiếng') : s.counting ? 'đang đếm thời gian chờ' : 'đang phát';
+  box.querySelector('.idle-live-now').innerHTML = `<strong>Mạch đang đo</strong> (1 giây gần nhất): tiếng ra loa cao nhất <strong>${idleDb(s.out)}</strong>`
+    + ` (nhạc ${idleDb(s.music)}, mic ${idleDb(s.vocal)}), Ngưỡng ${minus(`${s.thr} dB`)}. Loa: <strong>${state}</strong>`
+    + `${s.amp ? ', ampli: <strong>đã tắt</strong>' : ''}.`
+    + (s.closeCount ? ` Lần im gần nhất: ${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}, chờ ${s.holdMs} ms.` : '');
+  const hint = box.querySelector('.idle-live-hint');
+  const noisy = s.on && !s.closed && s.out > s.thr;
+  hint.hidden = !noisy;
+  hint.textContent = noisy ? `Tiếng ra loa đang cao hơn Ngưỡng nên loa không tự im được${s.vocal >= s.out - 1 ? ' (chủ yếu là tiếng xì của mic: bật Cổng tiếng mic sẽ hạ được)' : ''}. `
+    + `Nâng Ngưỡng lên khoảng ${minus(`${Math.min(-50, s.out + 6)} dB`)} hoặc giảm nguồn xì.` : '';
+}
+
+function applyIdleStatus(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const s = {
+    on: !!(b[3] & 1), closed: !!(b[3] & 2), amp: !!(b[3] & 4), silent: !!(b[3] & 8), counting: !!(b[3] & 16), gainZero: !!(b[3] & 32),
+    out: v.getInt8(4), music: v.getInt8(5), vocal: v.getInt8(6), thr: v.getInt8(7),
+    closeCount: b[8], openCount: b[9], path: b[10], holdMs: v.getUint16(11, true), openDb: v.getInt8(13),
+  };
+  const prev = idleLive;
+  idleLive = s;
+  if (prev) {
+    if (s.closeCount !== prev.closeCount) appendRxLog(`Loa im (${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}): chờ ${s.holdMs} ms dưới ngưỡng ${minus(`${s.thr} dB`)}`);
+    if (s.openCount !== prev.openCount) appendRxLog(`Loa mở lại: có tiếng ${idleDb(s.openDb)}`);
+    if (s.amp !== prev.amp) appendRxLog(s.amp ? 'Ampli tắt (loa đã im)' : 'Ampli bật lại');
+  }
+  renderIdleLive();
+}
+
+{
+  const baseRx = handleBleRxNotification;
+  handleBleRxNotification = function (event) {
+    const dv = event?.target?.value;
+    if (dv && dv.byteLength >= 14 && dv.getUint8(0) === 0xa5 && dv.getUint8(1) === DSP_EVENT_IDLE_STATUS) {
+      applyIdleStatus(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+      return undefined;
+    }
+    return baseRx(event);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderIdleLive();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    idleLive = null;
+    const r = baseDisc(...args);
+    renderIdleLive();
+    return r;
+  };
+}
+renderVxUi();
+
+/* ===== 20261214 x6: Chép cấu hình đủ mọi chức năng (phần "pro") + mã kiểm chống sửa tay =====
+ * Xuất: thêm Nén mic, Chống hú, Plate và mọi chức năng mở bằng mã, nhưng chỉ những chức năng đang hiện trên App này
+ * (khách chưa có mã thì không xuất được phần đó). Nhập: nhận mọi nhóm có trong cấu hình, kể cả nhóm máy khách chưa mở mã;
+ * thẻ khóa mã vẫn ẩn. "ck" = mã kiểm của cả đoạn cấu hình: sửa tay một số là App từ chối.
+ * shortcut: mã kiểm nằm trong app.js nên ai đọc code vẫn tính ra được; chỉ để chặn sửa tay và lỗi khi chép. */
+const CFG_CK_SALT = 'DL03-cfg-x6';
+function cfgCk(obj) {
+  let h = 0x811c9dc5;
+  new TextEncoder().encode(CFG_CK_SALT + JSON.stringify(obj)).forEach((b) => { h = Math.imul(h ^ b, 0x01000193) >>> 0; });
+  return h.toString(16).padStart(8, '0');
+}
+function cfgRaw(text) {
+  const s = String(text || '').replace(/[“”„‟″]/g, '"').replace(/[‘’]/g, "'");
+  return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+}
+const cfgPick = (src, keys) => Object.fromEntries(keys.map((k) => [k, src[k]]));
+const cfgX2Ok = () => connected && x2Supported() && !!x2State;
+const cfgX3Ok = () => connected && x3Supported() && x3Pages === 3 && !!x3State;
+// [nhóm, mã mở (null = hiện sẵn với mọi khách), mạch đã sẵn sàng?, đọc giá trị gửi xuống mạch]. Độ nhạy ADC gửi trước.
+const CFG_PRO = [
+  ['adc', 'adc', () => connected && vxCap(DSP_CAP_ADC_PGA) && !!adcState,
+    () => Object.fromEntries([0, 1, 2].filter((i) => adcState.present & (1 << i)).map((i) => [`adc${i}`, adcState.idx[i]]))],
+  ['comp', null, () => extSupported() && !!extState && extState.compOn != null,
+    () => cfgPick(extState, ['compOn', 'compThr', 'compRatio', 'compAtk', 'compRel', 'compPre'])],
+  ['af', null, () => !!micAfbToggle && !!document.getElementById('mic-afb-freq'),
+    () => ({ afOn: isToggleOn(micAfbToggle) ? 1 : 0, afFreq: Number(document.getElementById('mic-afb-freq').value) })],
+  ['plate', null, () => vxOk() && vxCap(DSP_CAP_PLATE_REVERB), () => cfgPick(extState, ['rvHighcut', 'rvMod'])],
+  ['gain', 'gain', () => extSupported() && !!extState && extState.musicBoost != null, () => cfgPick(extState, ['musicBoost', 'micBoost'])],
+  ['gate', 'gate', () => vxOk() && vxCap(DSP_CAP_MIC_GATE), () => cfgPick(extState, ['gateOn', 'gateOpen', 'gateFloor', 'gateHold', 'gateRel'])],
+  ['ns', 'ns', () => vxOk() && vxCap(DSP_CAP_MIC_NS), () => cfgPick(extState, extState.vxFmt >= 1 ? ['nsLevel', 'nsDry'] : ['nsLevel'])],
+  ['idle', 'idle', () => vxOk() && extState.vxFmt >= 2,
+    () => ({ ...cfgPick(extState, ['idleOn', 'idleThr', 'idleHold', 'idleDac']), ...(x4State ? { idleFast: x4State.idleFast } : {}) })],
+  ['amp', 'amp', () => connected && x4Supported() && !!x4State, () => cfgPick(x4State, ['ampOn', 'ampDelay', 'ampWake'])],
+  ['prio', 'prio', () => connected && vxCap(DSP_CAP_SYS_PRIORITY) && prioLevel != null, () => ({ prio: prioLevel })],
+  ['pregain', 'pregain', () => shopOk(), () => ({ ...Object.fromEntries(eqTrim.pg.map((v, t) => [`pg${t}`, v])), eqMask: eqTrim.mask })],
+  ['auxgate', 'auxgate', cfgX2Ok, () => cfgPick(x2State, ['agOn', 'agOpen', 'agFloor', 'agHold', 'agRel'])],
+  ['vocal', 'vocal', cfgX2Ok, () => Object.fromEntries(x2State.vr.map((v, k) => [`vr${k}`, v]))],
+  ['echocut', 'echocut', cfgX2Ok, () => ({ echoCut: x2State.echoCut })],
+  ['limit', 'limit', cfgX3Ok, () => cfgPick(x3State, [0, 1, 2, 3, 4, 5].map((k) => `lim${k}`))],
+  ['makeup', 'makeup', cfgX3Ok, () => cfgPick(x3State, ['makeup'])],
+  ['microom', 'microom', cfgX3Ok, () => cfgPick(x3State, ['micRoom', 'micRec'])],
+  ['gatepro', 'gatepro', cfgX3Ok, () => cfgPick(x3State, ['gAtk', 'gHyst'])],
+  ['start', 'start', cfgX3Ok, () => cfgPick(x3State, ['a2dpStart', 'musicReset'])],
+];
+// Giới hạn từng giá trị (đơn vị gửi xuống mạch); firmware còn tự kẹp thêm.
+const CFG_PRO_RANGE = {
+  compOn: [0, 1], compThr: [-6000, 0], compRatio: [1, 20], compAtk: [1, 500], compRel: [10, 2000], compPre: [-1200, 1200],
+  afOn: [0, 1], afFreq: [0, 10], rvHighcut: [2000, 16000], rvMod: [0, 1], musicBoost: [0, 1200], micBoost: [0, 1200],
+  gateOn: [0, 1], gateOpen: [-80, -20], gateFloor: [-60, 0], gateHold: [20, 5000], gateRel: [20, 3000], nsLevel: [0, 9], nsDry: [0, 100],
+  idleOn: [0, 1], idleThr: [-90, -50], idleHold: [100, 10000], idleDac: [0, 1], idleFast: [20, 500],
+  ampOn: [0, 1], ampDelay: [0, 10000], ampWake: [0, 500], prio: [1, 5], eqMask: [0, 31],
+  agOn: [0, 1], agOpen: [-80, -30], agFloor: [-60, 0], agHold: [50, 5000], agRel: [50, 5000], echoCut: [2000, 16000],
+  makeup: [1024, 16384], micRoom: [4096, 32767], micRec: [4096, 32767], gAtk: [1, 200], gHyst: [1, 20], a2dpStart: [0, 100], musicReset: [0, 100],
+};
+[0, 1, 2].forEach((i) => { CFG_PRO_RANGE[`adc${i}`] = [0, 31]; });
+[0, 1, 2, 3, 4].forEach((t) => { CFG_PRO_RANGE[`pg${t}`] = [-1200, 1200]; });
+[0, 1, 2, 3, 4, 5].forEach((k) => { CFG_PRO_RANGE[`vr${k}`] = [0, 100]; CFG_PRO_RANGE[`lim${k}`] = [4096, 32767]; });
+CFG_GROUP_NAMES.pro = 'Nén mic, Chống hú và thiết lập khác';
+
+const cfgProOpen = (lock) => !lock || (lock === 'gain' ? document.getElementById('meter-card')?.hidden === false : vxUnlocked.has(lock));
+
+{
+  // only: bỏ trống = nhóm đang hiện trên App; mảng = đúng các nhóm đó dù chưa mở mã (để Hoàn tác).
+  const baseExport = exportSoundConfig;
+  exportSoundConfig = function (only) {
+    const cfg = baseExport();
+    cfg.v = 2;
+    const pro = {};
+    CFG_PRO.forEach(([id, lock, ready, read]) => {
+      const want = Array.isArray(only) ? only.includes(id) : cfgProOpen(lock);
+      if (!want || !ready()) return;
+      const vals = read();
+      if (Object.values(vals).every((x) => Number.isFinite(Number(x)))) pro[id] = vals;
+    });
+    cfg.pro = pro;
+    cfg.ck = cfgCk(cfg);
+    return cfg;
+  };
+
+  const baseParse = parseSoundConfig;
+  parseSoundConfig = function (text, groups) {
+    let raw = null;
+    try { raw = cfgRaw(text); } catch (_) { /* baseParse báo lỗi */ }
+    const hasCk = !!raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'ck');
+    if (hasCk && raw.kind === 'spConfig') {
+      const { ck, ...rest } = raw;
+      if (ck !== cfgCk(rest)) throw new Error('Cấu hình đã bị sửa tay hoặc bị hỏng khi chép, không nhập');
+    }
+    const res = baseParse(text, groups);
+    res.pro = null;
+    if (!groups.includes('pro')) return res;
+    if (!hasCk || !raw.pro || typeof raw.pro !== 'object') {
+      res.proNote = 'Cấu hình này xuất từ App cũ, chưa có Nén mic, Chống hú và thiết lập khác: giữ nguyên.';
+      return res;
+    }
+    const pro = {};
+    CFG_PRO.forEach(([id]) => {
+      const src = raw.pro[id];
+      if (src == null) return;
+      if (typeof src !== 'object') throw new Error('Cấu hình thiếu dữ liệu thiết lập khác, không nhập');
+      const out = {};
+      Object.entries(src).forEach(([k, v]) => {
+        const lim = CFG_PRO_RANGE[k];
+        if (!lim) return; // khóa của App mới hơn: bỏ qua
+        if (v === '' || v === null || typeof v === 'boolean' || !Number.isFinite(Number(v))) {
+          throw new Error('Cấu hình thiếu dữ liệu thiết lập khác, không nhập');
+        }
+        const n = k === 'afFreq' ? Math.round(Number(v) * 10) / 10 : Math.round(Number(v));
+        if (n < lim[0] || n > lim[1]) res.clamped += 1;
+        out[k] = Math.max(lim[0], Math.min(lim[1], n));
+      });
+      if (Object.keys(out).length) pro[id] = out;
+    });
+    res.pro = pro;
+    return res;
+  };
+
+  const baseApply = applySoundConfig;
+  applySoundConfig = async function (cfg) {
+    const r = await baseApply(cfg);
+    if (!cfg.pro) return r;
+    const preview = !connected && previewDevice;
+    let done = 0;
+    let locked = 0;
+    let skipped = 0;
+    let extSent = false;
+    for (const [id, lock, ready] of CFG_PRO) {
+      const vals = cfg.pro[id];
+      if (!vals) continue;
+      if (!ready()) { skipped += 1; continue; }
+      const entries = Object.entries(vals);
+      if (id === 'af') {
+        if (vals.afOn != null) setToggleFromMcu(micAfbToggle, vals.afOn === 1);
+        if (vals.afFreq != null) setControlValueFromMcu('mic-afb-freq', vals.afFreq);
+        if (!preview) {
+          r.total += 1;
+          cfgMsg('Đang gửi Chống hú...');
+          if (!connected || !(await sendTx('afb-sync'))) r.failed += 1;
+        }
+      } else {
+        for (let i = 0; i < entries.length; i += 1) {
+          const [k, v] = entries[i];
+          if (EXT_ID[k] == null) continue;
+          if (preview) { if (extState && k in extState) extState[k] = v; continue; }
+          if (extState && k in extState) extState[k] = v;
+          r.total += 1;
+          cfgMsg(`Đang gửi thiết lập khác ${done + 1}...`);
+          if (!connected || !(await sendTx(`ext:${EXT_ID[k]}:${v}`))) r.failed += 1;
+          else extSent = true;
+        }
+      }
+      done += 1;
+      if (lock) locked += 1;
+    }
+    if (extSent) setTimeout(() => { if (connected) sendTx('ext-get'); }, 300); // đọc lại để các thẻ (nếu đang hiện) khớp với mạch
+    if (preview) renderExtUi();
+    const notes = [];
+    if (locked) notes.push(`Đã cài thêm ${locked} thiết lập của thợ.`);
+    if (skipped) {
+      notes.push(preview ? `${skipped} nhóm thiết lập khác chỉ nhập được khi kết nối thiết bị.`
+        : `${skipped} nhóm thiết lập khác cần firmware mới hơn (hoặc mạch chưa đọc xong thông số): giữ nguyên.`);
+    }
+    cfg.proNote = notes.join(' ');
+    cfg.proBad = skipped > 0;
+    return r;
+  };
+}
