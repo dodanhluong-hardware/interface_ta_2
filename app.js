@@ -5794,7 +5794,7 @@ const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked', idle: 'spIdleUnlo
 const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)', idle: 'Im lặng khi không dùng' };
 const VX_TAB = (id) => (id === 'pregain' ? 'Kênh Trái, Phải, Sub và Mic'
   : id === 'auxgate' ? 'Xử lý nhạc'
-    : ['idle', 'prio', 'shop', 'limit', 'start', 'amp'].includes(id) ? 'Hệ thống' : 'Mic');
+    : ['idle', 'prio', 'shop', 'limit', 'start', 'amp', 'dacmic'].includes(id) ? 'Hệ thống' : 'Mic');
 const IDLE_DEFAULT = { idleThr: -70, idleHold: 2000, idleDac: 1 };
 const vxUnlocked = new Set();
 Object.entries(VX_STORE).forEach(([id, key]) => {
@@ -7044,9 +7044,9 @@ function renderIdleLive() {
   const s = idleLive;
   const state = !s.on ? 'chưa bật' : s.closed ? (s.gainZero ? 'đã im' : 'đang hạ tiếng') : s.counting ? 'đang đếm thời gian chờ' : 'đang phát';
   box.querySelector('.idle-live-now').innerHTML = `<strong>Mạch đang đo</strong> (1 giây gần nhất): tiếng ra loa cao nhất <strong>${idleDb(s.out)}</strong>`
-    + ` (nhạc ${idleDb(s.music)}, mic ${idleDb(s.vocal)}), Ngưỡng ${minus(`${s.thr} dB`)}. Loa: <strong>${state}</strong>`
+    + ` (nhạc ${idleDb(s.music)}, mic ${idleDb(s.vocal)}), Ngưỡng ${minus(`${s.thr} dB`)}${s.micMode ? ' (đang có mic)' : ''}. Loa: <strong>${state}</strong>`
     + `${s.amp ? ', ampli: <strong>đã tắt</strong>' : ''}.`
-    + (s.closeCount ? ` Lần im gần nhất: ${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}, chờ ${s.holdMs} ms.` : '');
+    + (s.closeCount ? ` Lần im gần nhất: ${idlePathText(s.path)}, chờ ${s.holdMs} ms.` : '');
   const hint = box.querySelector('.idle-live-hint');
   const noisy = s.on && !s.closed && s.out > s.thr;
   hint.hidden = !noisy;
@@ -7057,14 +7057,14 @@ function renderIdleLive() {
 function applyIdleStatus(b) {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const s = {
-    on: !!(b[3] & 1), closed: !!(b[3] & 2), amp: !!(b[3] & 4), silent: !!(b[3] & 8), counting: !!(b[3] & 16), gainZero: !!(b[3] & 32),
+    on: !!(b[3] & 1), closed: !!(b[3] & 2), amp: !!(b[3] & 4), silent: !!(b[3] & 8), counting: !!(b[3] & 16), gainZero: !!(b[3] & 32), micMode: !!(b[3] & 64),
     out: v.getInt8(4), music: v.getInt8(5), vocal: v.getInt8(6), thr: v.getInt8(7),
     closeCount: b[8], openCount: b[9], path: b[10], holdMs: v.getUint16(11, true), openDb: v.getInt8(13),
   };
   const prev = idleLive;
   idleLive = s;
   if (prev) {
-    if (s.closeCount !== prev.closeCount) appendRxLog(`Loa im (${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}): chờ ${s.holdMs} ms dưới ngưỡng ${minus(`${s.thr} dB`)}`);
+    if (s.closeCount !== prev.closeCount) appendRxLog(`Loa im (${idlePathText(s.path)}): chờ ${s.holdMs} ms dưới ngưỡng ${minus(`${s.thr} dB`)}`);
     if (s.openCount !== prev.openCount) appendRxLog(`Loa mở lại: có tiếng ${idleDb(s.openDb)}`);
     if (s.amp !== prev.amp) appendRxLog(s.amp ? 'Ampli tắt (loa đã im)' : 'Ampli bật lại');
   }
@@ -7264,3 +7264,154 @@ const cfgProOpen = (lock) => !lock || (lock === 'gain' ? document.getElementById
     return r;
   };
 }
+
+/* ===== 20261214 x7: Tắt DAC theo nhạc / mic (mã open-dacmic, firmware -148) =====
+ * Chỉ phát nhạc: dùng Ngưỡng + Thời gian chờ của thẻ Im lặng khi không dùng (tắt nhanh).
+ * Có tiếng mic trên mức Nhận ra mic: chuyển sang ngưỡng thấp hơn + chờ lâu hơn, giữ chế độ này thêm một lúc sau câu hát.
+ * ext 0xA9 bật, 0xAA nhận ra mic (dB), 0xAB ngưỡng khi có mic (dB), 0xAC chờ khi có mic (ms), 0xAD giữ chế độ mic (ms); trang 9. */
+Object.assign(EXT_ID, { dmOn: 0xa9, dmDetect: 0xaa, dmThr: 0xab, dmHold: 0xac, dmLinger: 0xad });
+VX_CODES[0xfe91ddbe] = 'dacmic'; // extCodeHash('open-dacmic')
+VX_STORE.dacmic = 'spDacMicUnlocked';
+VX_NAMES.dacmic = 'Tắt DAC theo nhạc / mic';
+try { if (localStorage.getItem(VX_STORE.dacmic) === '1') vxUnlocked.add('dacmic'); } catch (_) { /* bỏ qua */ }
+let x7State = null; // trang 9
+let x7Retry = 0;
+let x7Ui = null;
+
+function x7Supported() {
+  return x2Supported() && x2LastPage >= 9;
+}
+
+function idlePathText(p) {
+  return p === 1 ? 'nhạc đã dừng' : p === 3 ? 'có mic' : 'nhạc nhỏ';
+}
+
+function buildX7Ui() {
+  if (x7Ui) return;
+  const idle = vxUi.idle;
+  if (!idle) return;
+  const card = vxCard('dacmic', `Tắt DAC theo nhạc / mic ${codeBadge()}`,
+    '<label class="ext-check"><input type="checkbox" data-x7-key="dmOn" /> Bật: tự đổi cách tắt DAC khi chỉ có nhạc hoặc khi có mic</label>'
+    + '<p class="system-note dm-live" hidden></p>'
+    + '<h4>Khi chỉ phát nhạc</h4><div class="ext-sliders dm-music"></div>'
+    + '<h4>Khi có mic</h4><div class="ext-sliders dm-mic"></div>'
+    + '<div class="tone-cal-actions"><button type="button" class="vx-default">Về mặc định</button></div>'
+    + '<p class="system-note"><strong>Chỉ phát nhạc</strong>: tiếng ra loa dưới <strong>Ngưỡng tắt</strong> trong <strong>Thời gian chờ</strong> là loa im và tắt DAC, '
+    + 'nhạc đã dừng hẳn thì im sau <strong>Chờ khi đã dừng nhạc</strong> (thẻ Im lặng khi không dùng). Hai số này dùng chung với thẻ Im lặng khi không dùng.</p>'
+    + '<p class="system-note"><strong>Khi có mic</strong>: tiếng mic cao hơn <strong>Nhận ra có mic</strong> thì mạch chuyển sang <strong>Ngưỡng tắt khi có mic</strong> (thấp hơn) và '
+    + '<strong>Thời gian chờ khi có mic</strong> (dài hơn), nên đuôi câu hát, tiếng "alo" nhỏ không bị cắt; loa cũng mở lại với tiếng nhỏ hơn. '
+    + 'Mạch giữ chế độ mic thêm <strong>Giữ chế độ mic</strong> sau câu hát cuối rồi mới về chế độ nhạc. '
+    + 'Nhận ra có mic phải cao hơn tiếng xì của mic lúc không hát (xem số "mic" ở ô Mạch đang đo của thẻ Im lặng khi không dùng), nếu không mạch luôn ở chế độ mic. '
+    + 'Ô này bật là loa tự im dù thẻ Im lặng khi không dùng đang tắt. Mặc định: tắt, −45 dB, −70 dB, 2.0 s, 5 s. Bấm <strong>Lưu</strong> để giữ.</p>');
+  card.classList.add('system-control-card');
+  idle.card.after(card);
+  const ui = { card, body: card.querySelector('.vx-body'), sliders: {} };
+  const music = card.querySelector('.dm-music');
+  const mic = card.querySelector('.dm-mic');
+  const db = (x) => minus(`${x} dB`);
+  const sec = (x) => `${(x / 1000).toFixed(1)} s`;
+  ui.sliders.idleThr = extSlider(music, { label: 'Ngưỡng tắt', min: -90, max: -50, step: 1, fmt: db,
+    onInput: (x) => { sendExt('idleThr', x); idle.sliders.idleThr?.set(x); } });
+  ui.sliders.idleHold = extSlider(music, { label: 'Thời gian chờ', min: 100, max: 10000, step: 100, fmt: sec,
+    onInput: (x) => { sendExt('idleHold', x); idle.sliders.idleHold?.set(x); } });
+  ['idleThr', 'idleHold'].forEach((k) => idle.sliders[k]?.input.addEventListener('input', (e) => ui.sliders[k].set(Number(e.target.value))));
+  const x7Slider = (key, opt) => {
+    ui.sliders[key] = extSlider(mic, { ...opt, onInput: (x) => { if (x7State) x7State[key] = x; sendExt(key, x); } });
+  };
+  x7Slider('dmDetect', { label: 'Nhận ra có mic khi tiếng mic trên', min: -80, max: -20, step: 1, fmt: db });
+  x7Slider('dmThr', { label: 'Ngưỡng tắt khi có mic', min: -90, max: -50, step: 1, fmt: db });
+  x7Slider('dmHold', { label: 'Thời gian chờ khi có mic', min: 100, max: 10000, step: 100, fmt: sec });
+  x7Slider('dmLinger', { label: 'Giữ chế độ mic sau câu hát', min: 500, max: 30000, step: 500, fmt: sec });
+  card.querySelector('[data-x7-key="dmOn"]').addEventListener('change', (e) => {
+    if (x7State) x7State.dmOn = e.target.checked ? 1 : 0;
+    sendExt('dmOn', e.target.checked ? 1 : 0, 0);
+  });
+  card.querySelector('.vx-default').addEventListener('click', () => sendShopOp(3, 15));
+  x7Ui = ui;
+}
+
+function renderX7Live() {
+  const live = x7Ui?.card.querySelector('.dm-live');
+  if (!live) return;
+  const s = idleLive;
+  live.hidden = !(connected && x7State && x7State.dmOn && s);
+  if (live.hidden) return;
+  live.innerHTML = `Mạch đang ở chế độ <strong>${s.micMode ? 'có mic' : 'chỉ nhạc'}</strong>, ngưỡng đang dùng ${minus(`${s.thr} dB`)}`
+    + ` (tiếng mic cao nhất vừa đo ${idleDb(s.vocal)}).`;
+}
+
+function renderX7Ui() {
+  buildX7Ui();
+  if (!x7Ui) return;
+  const card = x7Ui.card;
+  card.hidden = !vxUnlocked.has('dacmic');
+  const ok = connected && x7Supported() && x7State != null && vxOk() && extState.vxFmt >= 2;
+  const note = card.querySelector('.vx-note');
+  note.hidden = ok;
+  note.textContent = !connected ? 'Kết nối mạch để chỉnh.'
+    : (!vxCap(DSP_CAP_ADC_PGA) || (x2LastPage != null && x2LastPage < 9)) ? 'Firmware trên máy này chưa hỗ trợ (cần bản -148 trở lên).'
+      : 'Đang đọc thông số từ mạch...';
+  extDim(x7Ui.body, !ok);
+  vxLockRow('dacmic');
+  if (ok) {
+    card.querySelector('[data-x7-key="dmOn"]').checked = !!x7State.dmOn;
+    x7Ui.sliders.idleThr.set(extState.idleThr);
+    x7Ui.sliders.idleHold.set(extState.idleHold);
+    ['dmDetect', 'dmThr', 'dmHold', 'dmLinger'].forEach((k) => x7Ui.sliders[k].set(x7State[k]));
+  }
+  renderX7Live();
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && bytes[3] === 9) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      x7State = bytes[4] >= 1 ? {
+        dmOn: bytes[5] & 1, dmDetect: v.getInt8(6), dmThr: v.getInt8(7), dmHold: v.getUint16(8, true),
+        dmLinger: v.getUint16(10, true), micNow: bytes[12] & 1,
+      } : null;
+      renderX7Ui();
+      return !!extState;
+    }
+    if (!extState) x7Retry = 0; // kết nối mới
+    const r = baseParse(bytes);
+    if (bytes[3] === 4 || bytes[3] === 2) renderX7Ui();
+    if (r && bytes[3] === 0 && vxCap(DSP_CAP_ADC_PGA)) {
+      // Trang 9 là trang cuối của -148: chưa thấy thì hỏi lại (tối đa 3 lần).
+      setTimeout(() => {
+        if (connected && x7Supported() && x7State == null && x7Retry < 3) { x7Retry++; sendTx('ext-get'); }
+      }, 6000);
+    }
+    return r;
+  };
+  const baseBuild = buildBlePacket;
+  buildBlePacket = function (tag) {
+    if (tag === 'shop-op:3:15') { lastPacketError = ''; return Uint8Array.of(0xa5, DSP_CMD_SHOP, 3, 15); }
+    return baseBuild(tag);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderX7Ui();
+    return r;
+  };
+  const baseLive = renderIdleLive;
+  renderIdleLive = function (...args) {
+    const r = baseLive(...args);
+    renderX7Live();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    x7State = null;
+    x7Retry = 0;
+    return baseDisc(...args);
+  };
+  // Chép cấu hình (x6): nhóm của thẻ này, gửi sau Tắt ampli khi im
+  CFG_PRO.splice(CFG_PRO.findIndex(([id]) => id === 'amp') + 1, 0,
+    ['dacmic', 'dacmic', () => connected && x7Supported() && !!x7State && vxOk() && extState.vxFmt >= 2,
+      () => ({ ...cfgPick(extState, ['idleThr', 'idleHold']), ...cfgPick(x7State, ['dmOn', 'dmDetect', 'dmThr', 'dmHold', 'dmLinger']) })]);
+  Object.assign(CFG_PRO_RANGE, { dmOn: [0, 1], dmDetect: [-80, -20], dmThr: [-90, -50], dmHold: [100, 10000], dmLinger: [500, 30000] });
+}
+renderVxUi();
